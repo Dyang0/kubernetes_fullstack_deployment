@@ -1,0 +1,9 @@
+- helm create webapp1
+- helm install mywebapp-release webapp1/
+- kubectl get all
+
+- helm upgrade mywebapp-release webapp1/ --values webapp1/values.yaml
+- helm ls 
+
+{{ .Values.namespace }}
+{{ .Values.appName }}

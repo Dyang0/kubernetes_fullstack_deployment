@@ -1,0 +1,33 @@
+# ArgoCD Configuration for HTTPS with Certificate
+# Access at: https://ingress-test.click/argocd
+
+global:
+  domain: ingress-test.click
+
+configs:
+  params:
+    # Run server in insecure mode (TLS termination at ingress)
+    server.insecure: true
+    # Enable subpath hosting
+    server.basehref: /argocd
+    server.rootpath: /argocd
+
+server:
+  ingress:
+    enabled: true
+    ingressClassName: nginx
+    annotations:
+      # Force redirect HTTP to HTTPS
+      nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+      # Backend uses HTTP (TLS terminates at ingress)
+      nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+    hostname: "ingress-test.click"
+    path: /argocd
+    pathType: ImplementationSpecific
+    tls: false  # Don't auto-generate TLS, use extraTls only
+    extraTls:
+      - hosts:
+        - ingress-test.click
+        # This secret must be copied from prod2 namespace
+        # See README Step 4 (Deploying with ArgoCD) Step 2
+        secretName: wildcard-tls

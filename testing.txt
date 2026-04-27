@@ -1,0 +1,697 @@
+## Terraform Details
+This Terraform configuration does the following:
+- Creates an **AWS Key Pair** for SSH access.
+- Generates a **TLS private key** for authentication.
+- Provisions **EC2 instances** for controllers and workers.
+- Configures **AWS Security Groups** to allow necessary traffic.
+- Deploys **k0s** with external cloud provider integration.
+- Preinstalls **AWS Cloud Controller Manager, and EBS CSI Driver** via Helm through terraform locals.
+
+### **Example Terraform Configuration**
+The Terraform module includes:
+- **Key Pair Management**: Creates an SSH key pair and saves the private key locally.
+- **Security Group Setup**: Allows SSH access and required network traffic.
+- **Dynamic k0s Cluster Configuration**: Generates the k0s configuration dynamically with Helm charts for required services.
+- **Storage Setup**: Configures AWS EBS StorageClass for persistent storage.
+
+## Main Components
+- AWS CCM 
+- EBS CSI
+- Nginx Ingress Controller
+  - Loki, Prometheus, and Grafana for visualized metrics
+  - A simple web applicaiton
+
+*All are deployed via helm
+
+---
+
+*What's creating those random 50 gb volumes
+*Why does logging application crash after some time
+*Ingress with argocd is buggin
+
+## Deployment Stages
+
+### Step 1: Infrastructure Provisioning
+
+Deploy the AWS infrastructure using Terraform:
+
+```bash
+# Initialize Terraform
+terraform init
+
+# Review the deployment plan
+terraform plan
+
+# Deploy infrastructure
+terraform apply -auto-approve
+```
+
+**What this creates:**
+- VPC with public subnets
+- Security groups with required ports
+- EC2 instances (controller + workers)
+- IAM roles and policies for AWS CCM
+    - [IAM role for AWS access](https://cloud-provider-aws.sigs.k8s.io/prerequisites/)
+    - [correct tag](https://cloud-provider-aws.sigs.k8s.io/getting_started/) 
+    - [correct install flags](https://docs.k0sproject.io/v1.33.3+k0s.0/cloud-providers/)
+- SSH key pair for cluster access
+
+
+### Step 2: Cluster Configuration
+```bash
+terraform output -raw k0s_cluster > k0sctl.yaml
+
+# Deploy the k0s cluster (controller+worker + dedicated workers)
+k0sctl apply --config k0sctl.yaml
+k0sctl reset --config k0sctl.yaml --force (if you need to reset config)
+
+# Generate kubeconfig
+k0sctl kubeconfig --config k0sctl.yaml > kubeconfig
+export KUBECONFIG=./kubeconfig
+```
+
+#### Verification
+After installation, verify the components:
+```sh
+kubectl get nodes --kubeconfig kubeconfig
+kubectl get pods -n kube-system --kubeconfig kubeconfig
+kubectl get storageclass --kubeconfig kubeconfig (fix this later)
+```
+
+
+Verify that the Cloud Controller Manager is functioning correctly:
+
+```bash
+# Check node status and provider IDs
+kubectl get nodes -o wide
+
+# Verify provider IDs are set (required for CCM)
+kubectl get nodes -o jsonpath='{.items[*].spec.providerID}' && echo
+```
+
+#### SKIP TO STEP 5 FOR LOGGING ONLY
+
+### Step 3: Install ingress-nginx Controller
+
+```bash
+# Add ingress-nginx Helm repository
+helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+helm repo update
+
+
+helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+  --namespace ingress-nginx \
+  --create-namespace \
+  --set controller.service.type=LoadBalancer \
+  --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-type"="nlb" \
+  --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-nlb-target-type"="instance"
+
+helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+  --namespace ingress-nginx \
+  --create-namespace \
+  --set controller.service.type=LoadBalancer \
+  --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-type"="nlb" \
+  --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-nlb-target-type"="ip"
+
+helm uninstall ingress-nginx -n ingress-nginx
+
+
+*tbh idk why I need to helm install twice. It doesn't set the targets on the nlb if I dont
+```
+
+### Step 4: Deploy Webapp + ArgoCD
+
+#### Skip if you are deploying with ArgoCD
+```bash
+# Deploy webapp with corrected configuration
+*webapp doesnt work currently
+helm upgrade --install webapp ./webapp \ 
+  --namespace prod \
+  --create-namespace \
+  --values ./webapp/values-prod.yaml
+
+helm upgrade --install webapp2 ./webapp2 \
+  --namespace prod2 \
+  --create-namespace \
+  --values ./webapp2/values-prod2.yaml
+
+helm upgrade --install webapp2 ./webapp2 \
+  --values ./webapp2/values-prod2.yaml
+
+helm uninstall webapp2 --namespace prod2
+```
+#### Deploying with ArgoCD (Skip if not deploying through ArgoCD, mainly for testing cert manager)
+
+```bash
+helm repo add argo https://argoproj.github.io/argo-helm
+
+helm repo update 
+
+helm upgrade --install argocd argo/argo-cd \
+  --namespace argocd \
+  --create-namespace \
+  --values argocd_values.yaml
+kubectl get pods -n argocd
+
+argocd admin initial-password -n argocd
+argocd login ingress-test.click --grpc-web --insecure
+9pk3ejcV5weVJF5C (temp password)
+*Idk why but adding a path to the argocd config makes the login not work with just the path change (ingress-test.click/argocd) 
+
+argocd repo add https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-ingress.git \
+  --username <username-or-any-string> \
+  --password <your-PAT-or-token>
+
+
+kubectl create namespace prod
+
+  argocd app create prod \
+    --repo https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-ingress.git \
+    --path webapp \
+    --dest-server https://kubernetes.default.svc \
+    --dest-namespace prod \
+    --values values-prod.yaml \
+    --sync-policy automated \
+    --auto-prune \
+    --self-heal \
+    --grpc-web
+
+
+helm uninstall argocd --namespace argocd
+* FIX IT SO THERE IS PROPER DEPLOYMENT OF APPLICATIONS TO MAKE SURE EVERYTHING IS UPDATED WITH EXISTING PODS
+```
+
+
+#### Helpful commands
+helm uninstall ingress-nginx -n ingress-nginx
+kubectl delete namespace ingress-nginx       
+kubectl delete cert-manager
+helm uninstall webapp -n prod
+helm uninstall webapp2 -n prod2
+
+- argocd app list
+- argocd app sync argocd/<name of n>
+- kubectl create namespace prod
+
+- argocd app diff argocd/<name of app>
+- argocd app history argocd/<name of app>
+- argocd app rollback argocd/<name of app> <rollback id number>
+
+- argocd app get argocd/<name of app>
+- argocd app logs argocd/<name of app>
+
+- argocd app set argocd/<name of app>
+
+### Step 4.5: Secure Applications (Cert Manager)
+- REFERENCE: https://www.youtube.com/watch?v=N7W_nsEA-Ao&t=515s
+
+```bash
+#make sure cert manager is installed first
+kubectl apply -f cert-manager
+kubectl get clusterissuer -A
+kubectl describe clusterissuer letsencrypt-issuer
+kubectl get certificate -A
+kubectl describe certificate webapp-cert
+kubectl get secret -A | grep tls
+
+kubectl apply -f webapp2/templates/ingress.yaml (if you need to add secret to specific website)
+kubectl apply -f <website directory>/templates/ingress.yaml (if you need to add secret to specific website)
+
+curl -i http://ingress-test.click/webapp1
+curl -i http://ingress-test.click/webapp2
+curl -i https://ingress-test.click/webapp2
+
+```
+
+### Step 5: install Grafana, Loki, and Prometheus
+- REFERENCE: https://www.youtube.com/watch?v=0POI5E7Uzjo
+- https://github.com/rslim087a/loki-prometheus-grafana-kubernetes-logging-monitoring
+
+#### Deploying EBS storageclass to store logs on Loki
+
+```bash
+kubectl -n kube-system create secret generic aws-secret \
+  --from-literal=key_id=<insert here>  \
+  --from-literal=access_key=<insert here> 
+
+kubectl get secret aws-secret -n kube-system -o yaml
+
+helm repo add aws-ebs-csi-driver https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+helm repo update
+  helm upgrade --install b-aws-ebs-csi-driver \
+  --namespace kube-system \
+  --values ebs-csi-values.yaml \
+  aws-ebs-csi-driver/aws-ebs-csi-driver
+
+kubectl apply -f storageclass.yaml
+
+kubectl delete -f storageclass.yaml (delete if necessary)
+- the claim and synthetic logging data is created under test/fake-metrics-log.yaml
+
+kubectl get pvc ebs-claim
+
+```
+
+#### Loki Installation
+
+```bash
+
+helm repo add grafana https://grafana.github.io/helm-charts
+helm search repo grafana
+
+kubectl create namespace monitoring
+
+helm install loki grafana/loki --namespace monitoring --version 6.29.0 --values loki/loki-values.yaml
+
+kubectl get pods -n monitoring (takes some time to get ready)
+
+kubectl get svc -n monitoring
+```
+
+##### For Port Forwarding
+``` bash
+kubectl port-forward --namespace monitoring svc/loki-gateway 3100:80
+
+# send test logs
+curl -H "Content-Type: application/json" -H "X-Scope-OrgID: fake" -XPOST -s "http://localhost:3100/loki/api/v1/push" \
+  --data-raw '{"streams": [{"stream": {"job": "test"}, "values": [["'$(date +%s)'000000000", "test log entry"]]}]}'
+
+# query for the same logs
+curl -H "X-Scope-OrgID: fake" "http://localhost:3100/loki/api/v1/query_range" --data-urlencode 'query={job="test"}'
+```
+
+##### For Ingress
+```bash
+# Push logs to Loki
+curl -k -L \
+     -H "Content-Type: application/json" \
+     -H "X-Scope-OrgID: fake" \
+     -X POST \
+     -s "http://ingress-test.click/loki/api/v1/push" \
+     --data-raw '{"streams": [{"stream": {"job": "test"}, "values": [["'$(date +%s)'000000000", "test log entry"]]}]}'
+
+# Query for the same logs
+curl -k -L \
+     -H "X-Scope-OrgID: fake" \
+     "http://ingress-test.click/loki/api/v1/query_range" \
+     --data-urlencode 'query={job="test"}'
+
+helm uninstall loki --namespace monitoring
+```
+
+#### Prometheus Installation
+
+```bash
+
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+
+helm install prometheus prometheus-community/kube-prometheus-stack --version 45.7.1 --namespace monitoring --values prometheus/prometheus-values.yaml
+helm upgrade prometheus prometheus-community/kube-prometheus-stack --version 45.7.1 --namespace monitoring --values prometheus/prometheus-values.yaml (if you need to upgrade)
+
+kubectl get pods -n monitoring
+
+# accessing grafana
+kubectl get secrets -n monitoring
+
+kubectl get secret -n monitoring prometheus-grafana -o jsonpath="{.data.admin-password}" | base64 --decode (prom-operator)
+
+kubectl get svc -n monitoring
+
+kubectl port-forward -n monitoring svc/prometheus-grafana 3000:80
+
+
+helm uninstall prometheus --namespace monitoring (if you need)
+```
+
+#### Application that consolidates all 3
+
+``` bash
+
+kubectl apply -f test/fake-metrics-logs.yaml
+# going to take a while for the Prometheus operator to discover your service monitor, reload you configuration accordingly, and then scraping for these metrics
+
+kubectl port-forward -n monitoring svc/prometheus-operated 9090:9090
+# In order to make sure that Prometheus has actually discovered your metrics exporter thanks to the service monitor (got to status, target health (ensure that the metrics exporter is one of the Prometheus targets). If it is this means that Prometheus is already scraping the application because the target is up and there is a last scrape of 8 seconds ago
+
+# PROMQL
+sum by (code) (http_requests_total)
+
+sum by (method) (http_requests_total)
+
+sum by (method) (rate(http_requests_total[5m]))
+
+sum by (code) (rate(http_requests_total{method="$method_filter}[5m]))
+
+add a label filter expression on the Loki to reflect the changes with the Prometheus metrics
+
+- can use testBox filters to check for a specific piece of code
+
+sum by (method) (rate(http_requests_total{method="$method_filter"}[5m]))
+
+# two formats (LogFmt or Json)
+
+ kubectl delete -f test/fake-metrics-logs.yaml  
+```
+
+#### Helpful Commands
+
+```bash
+k0sctl kubeconfig --config k0sctl.yaml > kubeconfig
+export KUBECONFIG=./kubeconfig
+
+kubectl get pod loki-0 -n monitoring -o yaml
+
+helm uninstall loki --namespace monitoring
+- StatefulSets can't modify volume claims after creation. You need to delete and reinstall
+
+helm search repo <repo name>
+
+kubectl delete -f test/fake-metrics-logs.yaml
+
+#CLEANUP
+
+helm uninstall loki -n monitoring
+helm uninstall prometheus -n monitoring
+kubectl delete -f test/fake-metrics-logs.yaml
+kubectl delete namespace monitoring
+helm uninstall ingress-nginx -n ingress-nginx
+kubectl delete namespace ingress-nginx       
+helm uninstall webapp -n prod
+
+```
+The extraVolumes and extraVolumeMounts I added were removed. Without the
+  /var/loki volume mount, Loki can't write to its storage directory, causing the
+   crash.
+
+  The file currently only has persistence: enabled: false but no volume mount
+  for /var/loki. You need to add the volume configuration back:
+
+
+
+
+
+
+
+
+
+
+#---------------------
+# Target Type Options:
+# --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-nlb-target-type"="instance"
+#   - Targets EC2 instances (requires kubernetes.io/role/node tags on instances)
+#   - Uses NodePort routing through instances
+#   - More complex setup but handles pod restarts better
+#
+# --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-nlb-target-type"="ip" 
+#   - Targets pod IPs directly (no special tags required)
+#   - Direct routing to pods
+#   - Simpler setup but targets change when pods restart 
+
+  1. target-type=ip (CURRENT OPTION)
+  - ✅ Targets pod IPs directly
+  - ✅ No dependency on EC2 instance tags
+  - ✅ More direct routing
+  - ⚠️ Pod IPs change when pods restart
+
+  2. Use AWS Load Balancer Controller (Instead of CCM)
+  # Install AWS Load Balancer Controller (replaces CCM for 
+  LoadBalancer services)
+  helm repo add eks https://aws.github.io/eks-charts
+  helm install aws-load-balancer-controller
+  eks/aws-load-balancer-controller \
+    --set clusterName=k0s-cluster \
+    --set serviceAccount.create=false
+
+  3. Use Classic Load Balancer (Remove NLB annotation)
+  helm upgrade --install ingress-nginx
+  ingress-nginx/ingress-nginx \
+    --set controller.service.type=LoadBalancer
+  # No NLB annotations = uses Classic ELB
+
+  4. Use NodePort + External Load Balancer
+  helm upgrade --install ingress-nginx
+  ingress-nginx/ingress-nginx \
+    --set controller.service.type=NodePort
+  # Then create your own NLB pointing to NodePorts
+
+#---------------------
+
+# Monitor NLB creation
+kubectl get svc -n ingress-nginx ingress-nginx-controller
+
+# OPTIONAL - if you need to delete the nginx controller (this deletes the nlb)
+helm uninstall ingress-nginx -n ingress-nginx
+
+**What this creates:**
+- Network Load Balancer (NLB) in AWS
+- Two target groups:
+  - TCP:80 for HTTP traffic
+  - TCP:443 for HTTPS traffic
+- LoadBalancer service that exposes ingress controller
+
+
+## Port Configuration Explanation
+
+### Port 80 (HTTP) Flow
+```
+Internet (HTTP:80) 
+  ↓
+AWS NLB (a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com:80)
+  ↓
+Target Group: k8s-ingressn-ingressn-05d50873b3 (TCP:80)
+  ↓
+Worker Node Instances (3.17.37.45, 18.222.238.105, 13.59.232.164)
+  ↓
+NodePort: 32475
+  ↓
+ingress-nginx-controller Pod (10.0.2.89:80)
+  ↓
+Ingress Rules Processing
+  ↓
+myhelmapp Service (ClusterIP: 10.106.71.10:80)
+  ↓
+myhelmapp Pod (10.0.0.65:80)
+  ↓
+Flask Application
+```
+
+### Port 443 (HTTPS) Flow
+```
+Internet (HTTPS:443)
+  ↓
+AWS NLB (a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com:443)
+  ↓
+Target Group: k8s-ingressn-ingressn-c8b504f23d (TCP:443)
+  ↓
+Worker Node Instances
+  ↓
+NodePort: 30286
+  ↓
+ingress-nginx-controller Pod (10.0.2.89:443)
+  ↓
+SSL Termination → HTTP
+  ↓
+Same as HTTP flow above
+```
+
+## AWS Target Groups Explained
+
+### Target Group 1: `k8s-ingressn-ingressn-05d50873b3`
+- **Protocol**: TCP:80
+- **Purpose**: HTTP traffic
+- **Targets**: EC2 instances (worker nodes)
+- **Health Check**: Checks NodePort 32475 availability
+- **Target Type**: `instance` (EC2 instances, not pod IPs)
+
+### Target Group 2: `k8s-ingressn-ingressn-c8b504f23d`
+- **Protocol**: TCP:443
+- **Purpose**: HTTPS traffic
+- **Targets**: EC2 instances (worker nodes)
+- **Health Check**: Checks NodePort 30286 availability
+- **Target Type**: `instance` (EC2 instances, not pod IPs)
+
+## Troubleshooting Commands
+
+### Check LoadBalancer Service
+```bash
+kubectl get svc -n ingress-nginx ingress-nginx-controller
+kubectl describe svc -n ingress-nginx ingress-nginx-controller
+```
+
+### Check Ingress Resource
+```bash
+kubectl get ingress -n prod
+kubectl describe ingress myhelmapp-ingress -n prod
+```
+
+### Check Webapp Status
+```bash
+kubectl get pods -n prod -o wide
+kubectl get svc -n prod
+kubectl get endpoints -n prod
+```
+
+### Test Connectivity
+```bash
+# Test LoadBalancer
+curl -I http://a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com
+
+# Test NodePort directly
+curl -I http://3.17.37.45:32475
+
+# Test pod directly
+kubectl exec -it myhelmapp-c79c745d9-lkclc -n prod -- curl -I localhost:80
+```
+
+## Final Working Configuration
+
+### LoadBalancer URL
+```
+http://a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com
+```
+
+### Service Details
+```bash
+$ kubectl get svc -n ingress-nginx ingress-nginx-controller
+NAME                       TYPE           CLUSTER-IP      EXTERNAL-IP                                                                     PORT(S)                      AGE
+ingress-nginx-controller   LoadBalancer   10.101.83.222   a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com   80:32475/TCP,443:30286/TCP   26m
+```
+
+### Node Information
+```bash
+$ kubectl get nodes -o wide
+NAME                                          EXTERNAL-IP      
+ip-172-31-34-41.us-east-2.compute.internal    3.17.37.45       
+ip-172-31-39-95.us-east-2.compute.internal    18.222.238.105   
+ip-172-31-44-177.us-east-2.compute.internal   13.59.232.164    
+```
+
+---
+
+## Visual Connection Flow Diagram
+
+### Complete Traffic Flow from Internet to Application
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                           INTERNET                              │
+│                     (HTTP Request)                             │
+└─────────────────────┬───────────────────────────────────────────┘
+                      │
+                      ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    AWS Network Load Balancer                   │
+│    a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039...       │
+│                                                                 │
+│  Port 80 (HTTP)                    Port 443 (HTTPS)           │
+│       │                                   │                    │
+│       ▼                                   ▼                    │
+│  Target Group                        Target Group              │
+│  TCP:80                             TCP:443                   │
+│  05d50873b3                         c8b504f23d                │
+└─────┬───────────────────────────────────┬───────────────────────┘
+      │                                   │
+      ▼                                   ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    EC2 Worker Nodes                            │
+│                   (Target Type: instance)                      │
+│                                                                 │
+│  Node 1: 3.17.37.45        Node 2: 18.222.238.105            │
+│  Node 3: 13.59.232.164     Control: 18.191.191.155           │
+│                                                                 │
+│  NodePort 32475 (HTTP)     NodePort 30286 (HTTPS)            │
+└─────┬───────────────────────────────────┬───────────────────────┘
+      │                                   │
+      ▼                                   ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                 ingress-nginx-controller Pod                   │
+│                    (Running on Node 1)                         │
+│                     IP: 10.0.2.89                             │
+│                                                                 │
+│  Port 80 (HTTP)                   Port 443 (HTTPS)            │
+│       │                                 │                      │
+│       │                                 ▼                      │
+│       │                         [SSL Termination]             │
+│       │                                 │                      │
+│       ▼─────────────────────────────────┘                      │
+│                    HTTP Processing                              │
+│                   (Ingress Rules)                              │
+└─────┬───────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                      Kubernetes Service                        │
+│                 myhelmapp (ClusterIP)                          │
+│                   IP: 10.106.71.10:80                         │
+│                                                                 │
+│  Selector: app=myhelmapp, tier=frontend                       │
+└─────┬───────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                      Application Pod                           │
+│                myhelmapp-c79c745d9-lkclc                       │
+│                     IP: 10.0.0.65:80                          │
+│                (Running on Node 2)                             │
+│                                                                 │
+│                   Flask Application                            │
+│              devopsjourney1/mywebapp:latest                    │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### Key Points in the Flow
+
+1. **AWS NLB**: Distributes traffic across healthy EC2 instances
+2. **Target Groups**: Separate handling for HTTP (80) and HTTPS (443)
+3. **NodePorts**: Kubernetes exposes services on all nodes via high ports
+4. **ingress-nginx**: Routes traffic based on ingress rules to backend services
+5. **ClusterIP Service**: Internal load balancing to application pods
+6. **Application Pod**: Runs the actual Flask application
+
+### Why `instance` Target Type Works Better
+
+- **Reliability**: Targets stable EC2 instances instead of changing pod IPs
+- **Simplicity**: Uses standard NodePort mechanism that Kubernetes manages
+- **Health Checks**: AWS can easily verify instance health via NodePort
+- **Load Balancing**: NLB distributes across all worker nodes automatically
+
+This configuration ensures high availability and proper load distribution while maintaining simplicity in troubleshooting and management.
+
+
+# Why set permissions for EBS storageclass
+
+Yes, the 0600 permissions apply to the destination file on the
+  remote nodes, not the local source file.
+
+  What happens:
+  1. k0sctl copies ./manifests/aws-ebs-storageclass.yaml from your
+  local machine
+  2. Places it on each node at
+  /var/lib/k0s/manifests/aws-ebs-storageclass
+  3. Sets permissions to 0600 on that remote file
+
+  On the remote nodes:
+  - Owner (root): Can read and write the file
+  - Group: No access
+  - Others: No access
+
+  Your local file (./manifests/aws-ebs-storageclass.yaml) permissions
+   are unchanged - this is just a basic Kubernetes StorageClass
+  definition that's not sensitive.
+
+  Why restrict it?
+  - Security practice: Only root should modify k0s manifest files
+  - Prevents accidental changes by other users on the node
+  - Standard for system configuration files
+
+  Since this StorageClass just defines EBS volume provisioning
+  settings (as shown above), 0644 would be perfectly safe too - it's
+  not sensitive data.
+
+  The StorageClass was missing because k0s didn't
+  automatically apply the manifest from
+  /var/lib/k0s/manifests/. The file copy may have
+  failed during k0sctl apply, or the manifest
+  directory isn't being watched properly. The manual
+  apply worked and now you have the default gp2
+  StorageClass.

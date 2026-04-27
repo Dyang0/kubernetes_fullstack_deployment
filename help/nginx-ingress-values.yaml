@@ -1,0 +1,170 @@
+# NGINX Ingress Controller Values for AWS NLB Integration
+# This configuration creates a Network Load Balancer (Layer 4) for the NGINX controller
+
+controller:
+  # Enable ingress controller
+  enabled: true
+  
+  # Controller image configuration
+  image:
+    tag: "v1.10.1"
+    pullPolicy: IfNotPresent
+  
+  # Ingress class configuration
+  ingressClassResource:
+    name: nginx
+    enabled: true
+    default: true
+    controllerValue: "k8s.io/ingress-nginx"
+  
+  # Service configuration for NLB
+  service:
+    enabled: true
+    type: LoadBalancer
+    
+    # AWS Load Balancer Controller annotations for NLB
+    annotations:
+      # Create Network Load Balancer (Layer 4)
+      service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
+      
+      # Use IP target type for better performance (no NodePort needed)
+      service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+      
+      # Load balancer scheme - internet-facing for external traffic
+      service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+      
+      # Health check configuration
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: "HTTP"
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: "/healthz"
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: "10254"
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-interval: "10"
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-timeout: "6"
+      service.beta.kubernetes.io/aws-load-balancer-healthy-threshold: "2"
+      service.beta.kubernetes.io/aws-load-balancer-unhealthy-threshold: "2"
+      
+      # Cross-zone load balancing
+      service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+      
+      # Connection draining
+      service.beta.kubernetes.io/aws-load-balancer-connection-draining-enabled: "true"
+      service.beta.kubernetes.io/aws-load-balancer-connection-draining-timeout: "60"
+    
+    # External traffic policy for preserving client IP
+    externalTrafficPolicy: Local
+    
+    # Service ports
+    ports:
+      http: 80
+      https: 443
+    
+    targetPorts:
+      http: http
+      https: https
+  
+  # Controller configuration
+  config:
+    # Enable real IP forwarding
+    use-forwarded-headers: "true"
+    compute-full-forwarded-for: "true"
+    use-proxy-protocol: "false"
+    
+    # Performance tuning
+    worker-processes: "auto"
+    worker-connections: "16384"
+    max-worker-open-files: "0"
+    
+    # SSL configuration
+    ssl-protocols: "TLSv1.2 TLSv1.3"
+    ssl-ciphers: "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
+    
+    # Logging
+    log-format-escape-json: "true"
+    log-format-upstream: '{"time": "$time_iso8601", "remote_addr": "$proxy_protocol_addr", "x_forward_for": "$proxy_add_x_forwarded_for", "request_id": "$req_id", "remote_user": "$remote_user", "bytes_sent": $bytes_sent, "request_time": $request_time, "status": $status, "vhost": "$host", "request_proto": "$server_protocol", "path": "$uri", "request_query": "$args", "request_length": $request_length, "duration": $request_time,"method": "$request_method", "http_referrer": "$http_referer", "http_user_agent": "$http_user_agent"}'
+  
+  # Resource requirements
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  
+  # Autoscaling
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 70
+  
+  # Pod disruption budget
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  
+  # Node affinity to spread across AZs
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchExpressions:
+            - key: app.kubernetes.io/name
+              operator: In
+              values:
+              - ingress-nginx
+            - key: app.kubernetes.io/component
+              operator: In
+              values:
+              - controller
+          topologyKey: topology.kubernetes.io/zone
+  
+  # Tolerations for dedicated ingress nodes (if needed)
+  tolerations: []
+  
+  # Node selector (if needed)
+  nodeSelector: {}
+  
+  # Metrics and monitoring
+  metrics:
+    enabled: true
+    serviceMonitor:
+      enabled: false  # Set to true if using Prometheus Operator
+    prometheusRule:
+      enabled: false  # Set to true if using Prometheus Operator
+
+# Default backend (optional)
+defaultBackend:
+  enabled: true
+  image:
+    repository: registry.k8s.io/defaultbackend-amd64
+    tag: "1.5"
+  resources:
+    limits:
+      cpu: 10m
+      memory: 20Mi
+    requests:
+      cpu: 10m
+      memory: 20Mi
+
+# Admission webhooks
+admissionWebhooks:
+  enabled: true
+  patch:
+    enabled: true
+    image:
+      repository: registry.k8s.io/ingress-nginx/kube-webhook-certgen
+      tag: v20231011-8b53cabe0
+  
+# RBAC
+rbac:
+  create: true
+  scope: false
+
+# Service account
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}

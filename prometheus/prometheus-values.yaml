@@ -1,0 +1,78 @@
+# Grafana configuration
+grafana:
+  # Add Loki as a data source
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      url: http://loki-gateway.monitoring.svc.cluster.local
+      access: proxy
+      # Even with auth_enabled: false, Loki requires an org ID header
+      # This is a known quirk - the value can be anything since auth is disabled
+      jsonData:
+        httpHeaderName1: "X-Scope-OrgID"
+      secureJsonData:
+        httpHeaderValue1: "fake"
+  
+  # Grafana ingress configuration
+  ingress:
+    enabled: true
+    ingressClassName: nginx
+    annotations:
+      nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+      nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+    hosts:
+      - ingress-test.click
+    path: /grafana
+    pathType: Prefix
+    tls:
+      - secretName: webapp-tls
+        hosts:
+          - ingress-test.click
+  
+  # Configure Grafana for subpath
+  grafana.ini:
+    server:
+      root_url: https://ingress-test.click/grafana
+      serve_from_sub_path: true
+
+
+
+# Prometheus ingress configuration
+prometheus:
+  prometheusSpec:
+    routePrefix: /prometheus
+    externalUrl: https://ingress-test.click/prometheus
+    scrapeTimeout: 30s
+  ingress:
+    enabled: true
+    ingressClassName: nginx
+    annotations:
+      nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+      nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+    hosts:
+      - ingress-test.click
+    paths:
+      - /prometheus
+    pathType: Prefix
+    tls:
+      - secretName: webapp-tls
+        hosts:
+          - ingress-test.click
+
+# Production options (commented out):
+# Prometheus storage:
+# prometheus:
+#   prometheusSpec:
+#     retention: 15d
+#     storageSpec:
+#       volumeClaimTemplate:
+#         spec:
+#           storageClassName: fast
+#           resources:
+#             requests:
+#               storage: 50Gi
+
+# Alertmanager high availability:
+# alertmanager:
+#   alertmanagerSpec:
+#     replicas: 3

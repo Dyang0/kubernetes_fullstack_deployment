@@ -1,0 +1,487 @@
+variables:
+  PROJECT_PIPELINE_NAME: 'Deployment Automation - creating infrastructure, configure k0s, deploy applications, setup DNS for apps'
+  TF_IN_AUTOMATION: "true"
+  KUBECONFIG: "$CI_PROJECT_DIR/kubeconfig"
+  K0SCTL_VERSION: "v0.25.1" # Pin to the latest known good version
+#little change
+
+workflow:
+  name: '$PROJECT_PIPELINE_NAME'
+  rules:
+    # Run pipeline only when commit is made through a branch and deployment tag is present in commit message
+    - if: $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_MESSAGE =~ /\[deployment\]/
+      when: always
+    # Skip in all other cases
+    - when: never
+
+
+stages:
+  - deploy-infrastructure
+  - configure-cluster
+  - deploy-applications
+  - configure-dns
+  - cleanup
+
+# # ========== VALIDATION STAGE ==========
+#   # doesnt really do much right now. Would add something useful later
+# validate:
+#   stage: validate
+#   image: ubuntu:20.04  # or alpine:latest for a lighter option
+#   script:
+#     - echo ""
+#     - echo "Validation completed successfully!"
+#     - echo "✓ AWS credentials are valid and functional"
+#     - echo "✓ S3 backend access confirmed"
+#     - echo "✓ Basic infrastructure permissions verified"
+#     - echo ""
+#     - echo "Proceeding with infrastructure deployment..."
+#   rules:
+#     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+#       when: always
+
+# ========== DEPLOYMENT STAGES ==========
+
+deploy-infrastructure:
+  image: hashicorp/terraform:1.6
+  stage: deploy-infrastructure
+  before_script:
+    - apk add --no-cache aws-cli openssh jq
+  script:
+    # - aws sts get-caller-identity
+    - terraform init -reconfigure
+    - terraform plan -out=tfplan
+    - terraform apply -auto-approve tfplan
+    - terraform output -raw k0s_cluster > k0sctl.yaml
+  artifacts:
+    paths:
+      - k0sctl.yaml
+      - aws_private.pem
+  allow_failure: false
+
+configure-cluster:
+  image: alpine:latest
+  stage: configure-cluster
+  dependencies:
+    - deploy-infrastructure
+  before_script:
+    - apk add --no-cache curl openssh jq file aws-cli
+    # Download released k0sctl binary for Linux amd64 and check it's valid
+    - curl -sSL -o /usr/local/bin/k0sctl "https://github.com/k0sproject/k0sctl/releases/download/${K0SCTL_VERSION}/k0sctl-linux-amd64"
+    - chmod +x /usr/local/bin/k0sctl
+    - |
+      if ! file /usr/local/bin/k0sctl | grep -q 'ELF'; then
+        echo "ERROR: k0sctl binary is not valid!"
+        head -20 /usr/local/bin/k0sctl
+        exit 1
+      fi
+    # Ensure the private key has correct permissions
+    - chmod 600 aws_private.pem
+    # Optional: Check AWS credentials
+    # - aws sts get-caller-identity
+  script:
+    # Wait for instances to be fully ready
+    - sleep 60
+    # First attempt with longer timeout
+    - |
+      if ! k0sctl apply --config $CI_PROJECT_DIR/k0sctl.yaml --timeout 30m0s --debug; then
+        echo "First attempt failed, trying reset and retry..."
+        k0sctl reset --config $CI_PROJECT_DIR/k0sctl.yaml --timeout 10m0s || true
+        sleep 30
+        k0sctl apply --config $CI_PROJECT_DIR/k0sctl.yaml --timeout 30m0s --debug
+      fi
+    - k0sctl kubeconfig --config $CI_PROJECT_DIR/k0sctl.yaml > kubeconfig
+    # Upload kubeconfig to S3
+    - aws s3 cp kubeconfig s3://terraform-bucket0708/state/kubeconfig --acl private
+    - aws s3 cp $CI_PROJECT_DIR/k0sctl.yaml s3://terraform-bucket0708/state/k0sctl.yaml --acl private
+
+  artifacts:
+    paths:
+      - kubeconfig
+
+deploy_applications:
+  stage: deploy-applications
+  image: alpine/helm:latest
+  dependencies:
+    - configure-cluster
+  before_script:
+    - apk add --no-cache curl
+    - curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    - chmod +x kubectl
+    - mv kubectl /usr/local/bin/
+  script:
+    - export KUBECONFIG=./kubeconfig
+    - helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+    - helm repo update
+    - |
+      helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+        --namespace ingress-nginx \
+        --create-namespace \
+        --set controller.service.type=LoadBalancer \
+        --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-type"="nlb" \
+        --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-nlb-target-type"="instance" \
+        --wait --timeout=10m
+    - |
+      helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+        --namespace ingress-nginx \
+        --create-namespace \
+        --set controller.service.type=LoadBalancer \
+        --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-type"="nlb" \
+        --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-nlb-target-type"="ip" \
+        --wait --timeout=10m
+    # Wait for ingress controller to be fully ready
+    - kubectl wait --namespace ingress-nginx --for=condition=ready pod --selector=app.kubernetes.io/component=controller --timeout=300s
+    - kubectl wait --namespace ingress-nginx --for=condition=available deployment/ingress-nginx-controller --timeout=300s
+    # Verify webhook is responding
+    - sleep 30
+    - |
+      helm upgrade --install webapp2 ./webapp2 \
+        --namespace prod \
+        --create-namespace \
+        --values ./webapp2/values-prod2.yaml \
+        --wait --timeout=10m
+    - |
+      helm upgrade --install webapp3 ./webapp3 \
+        --namespace prod2 \
+        --create-namespace \
+        --values ./webapp3/values-prod3.yaml \
+        --wait --timeout=10m
+  artifacts:
+    paths:
+      - kubeconfig
+      - k0sctl.yaml
+    expire_in: 1 hour
+
+
+
+# ========== DNS CONFIGURATION STAGE ==========
+configure-dns:
+  stage: configure-dns
+  image: alpine:latest
+  dependencies:
+    - deploy_applications
+  before_script:
+    - apk add --no-cache curl aws-cli jq
+    - curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    - chmod +x kubectl
+    - mv kubectl /usr/local/bin/
+  script:
+    - export KUBECONFIG=./kubeconfig
+    # Wait for LoadBalancer to get external IP/hostname
+    - echo "Waiting for LoadBalancer to be provisioned..."
+    - |
+      for i in {1..60}; do
+        LB_HOSTNAME=$(kubectl get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+        if [ ! -z "$LB_HOSTNAME" ] && [ "$LB_HOSTNAME" != "null" ]; then
+          echo "LoadBalancer hostname found: $LB_HOSTNAME"
+          break
+        fi
+        echo "Attempt $i: Waiting for LoadBalancer hostname..."
+        sleep 10
+      done
+    
+    # Validate that we got a hostname
+    - |
+      if [ -z "$LB_HOSTNAME" ] || [ "$LB_HOSTNAME" = "null" ]; then
+        echo "ERROR: Failed to get LoadBalancer hostname after 10 minutes"
+        kubectl get svc ingress-nginx-controller -n ingress-nginx -o yaml
+        exit 1
+      fi
+    
+    # Get the hosted zone ID for your domain
+    - |
+      HOSTED_ZONE_ID=$(aws route53 list-hosted-zones-by-name --dns-name "ingress-test.click" --query 'HostedZones[0].Id' --output text | cut -d'/' -f3)
+      echo "Found hosted zone ID: $HOSTED_ZONE_ID"
+    
+    # Validate hosted zone was found
+    - |
+      if [ -z "$HOSTED_ZONE_ID" ] || [ "$HOSTED_ZONE_ID" = "None" ]; then
+        echo "ERROR: Could not find hosted zone for ingress-test.click"
+        aws route53 list-hosted-zones
+        exit 1
+      fi
+    
+    # Get the NLB's hosted zone ID (AWS specific for alias records)
+    - |
+      NLB_ZONE_ID=$(aws elbv2 describe-load-balancers --query "LoadBalancers[?DNSName=='$LB_HOSTNAME'].CanonicalHostedZoneId" --output text)
+      echo "NLB Canonical Hosted Zone ID: $NLB_ZONE_ID"
+    
+    # Validate NLB zone ID was found
+    - |
+      if [ -z "$NLB_ZONE_ID" ] || [ "$NLB_ZONE_ID" = "None" ]; then
+        echo "ERROR: Could not find NLB canonical hosted zone ID"
+        aws elbv2 describe-load-balancers
+        exit 1
+      fi
+    
+    # Create/Update the A record
+    - |
+      cat > change-batch.json << EOF
+      {
+        "Changes": [
+          {
+            "Action": "UPSERT",
+            "ResourceRecordSet": {
+              "Name": "ingress-test.click",
+              "Type": "A",
+              "AliasTarget": {
+                "DNSName": "$LB_HOSTNAME",
+                "EvaluateTargetHealth": false,
+                "HostedZoneId": "$NLB_ZONE_ID"
+              }
+            }
+          }
+        ]
+      }
+      EOF
+    
+    - echo "Creating/updating DNS record..."
+    - cat change-batch.json
+    - aws route53 change-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" --change-batch file://change-batch.json
+    
+    - echo "DNS configuration completed!"
+    - echo "Domain ingress-test.click now points to $LB_HOSTNAME"
+  
+
+
+
+# ========== CLEANUP STAGES ==========
+
+# Cleanup Stage (runs on failure or manual trigger)
+cleanup:
+  stage: cleanup
+  image: alpine/helm:latest
+  when: manual
+  needs:
+    - configure-dns
+  before_script:
+    - apk add --no-cache curl unzip aws-cli jq python3 py3-pip
+    - curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    - chmod +x kubectl
+    - mv kubectl /usr/local/bin/
+    # Use the Alpine package manager version of aws-cli instead of installing from zip
+    - which aws
+    - aws --version
+    - wget https://releases.hashicorp.com/terraform/1.5.0/terraform_1.5.0_linux_amd64.zip
+    - unzip terraform_1.5.0_linux_amd64.zip
+    - mv terraform /usr/local/bin/
+  script:
+    - export KUBECONFIG=./kubeconfig
+    - echo "Starting cleanup process..."
+
+    # Verify kubeconfig is valid and cluster is accessible
+    - |
+      echo "Verifying cluster connectivity..."
+      if [ ! -f ./kubeconfig ]; then
+        echo "WARNING: kubeconfig file not found. Trying to download from S3..."
+        aws s3 cp s3://terraform-bucket0708/state/kubeconfig ./kubeconfig || {
+          echo "ERROR: Could not download kubeconfig from S3"
+          echo "Skipping Kubernetes cleanup, proceeding directly to Terraform destroy..."
+          terraform init
+          terraform destroy -auto-approve
+          exit 0
+        }
+      fi
+
+      if ! kubectl cluster-info 2>&1; then
+        echo "WARNING: Cannot connect to cluster. Kubeconfig may be invalid."
+        echo "Skipping Kubernetes cleanup, proceeding directly to Terraform destroy..."
+        terraform init
+        terraform destroy -auto-approve
+        exit 0
+      fi
+      echo "Cluster connectivity verified!"
+
+    # Clean up DNS records first
+    - |
+      echo "Cleaning up DNS records..."
+      HOSTED_ZONE_ID=$(aws route53 list-hosted-zones-by-name --dns-name "ingress-test.click" --query 'HostedZones[0].Id' --output text | cut -d'/' -f3)
+
+      if [ ! -z "$HOSTED_ZONE_ID" ] && [ "$HOSTED_ZONE_ID" != "None" ]; then
+        # Get current record to delete it properly
+        CURRENT_RECORD=$(aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" --query "ResourceRecordSets[?Name=='ingress-test.click.' && Type=='A']" --output json)
+
+        if [ "$CURRENT_RECORD" != "[]" ]; then
+          cat > delete-change-batch.json << EOF
+      {
+        "Changes": [
+          {
+            "Action": "DELETE",
+            "ResourceRecordSet": $(echo "$CURRENT_RECORD" | jq '.[0]')
+          }
+        ]
+      }
+      EOF
+          if aws route53 change-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" --change-batch file://delete-change-batch.json; then
+            echo "DNS record deleted successfully"
+          else
+            echo "WARNING: Failed to delete DNS record, but continuing cleanup..."
+          fi
+        else
+          echo "No DNS record found to delete"
+        fi
+      else
+        echo "Could not find hosted zone, skipping DNS cleanup"
+      fi
+
+    # Clean up Kubernetes resources with proper verification
+    - |
+      if kubectl get ns ingress-nginx 2>/dev/null; then
+        echo "Uninstalling ingress-nginx to destroy load balancer..."
+        helm uninstall ingress-nginx --namespace ingress-nginx --wait --timeout=5m
+        echo "Deleting ingress-nginx namespace..."
+        kubectl delete namespace ingress-nginx --timeout=300s --wait
+
+        # Verify namespace is gone
+        if kubectl get ns ingress-nginx 2>/dev/null; then
+          echo "ERROR: Failed to delete ingress-nginx namespace!"
+          exit 1
+        else
+          echo "✓ ingress-nginx namespace deleted successfully"
+        fi
+      else
+        echo "ingress-nginx namespace not found, skipping..."
+      fi
+
+    - |
+      if kubectl get ns prod 2>/dev/null; then
+        echo "Uninstalling webapp2..."
+        helm uninstall webapp2 --namespace prod --wait --timeout=5m
+        echo "Deleting prod namespace..."
+        kubectl delete namespace prod --timeout=300s --wait
+
+        # Verify namespace is gone
+        if kubectl get ns prod 2>/dev/null; then
+          echo "ERROR: Failed to delete prod namespace!"
+          exit 1
+        else
+          echo "✓ prod namespace deleted successfully"
+        fi
+      else
+        echo "prod namespace not found, skipping..."
+      fi
+
+    - |
+      if kubectl get ns prod2 2>/dev/null; then
+        echo "Uninstalling webapp3..."
+        helm uninstall webapp3 --namespace prod2 --wait --timeout=5m
+        echo "Deleting prod2 namespace..."
+        kubectl delete namespace prod2 --timeout=300s --wait
+
+        # Verify namespace is gone
+        if kubectl get ns prod2 2>/dev/null; then
+          echo "ERROR: Failed to delete prod2 namespace!"
+          exit 1
+        else
+          echo "✓ prod2 namespace deleted successfully"
+        fi
+      else
+        echo "prod2 namespace not found, skipping..."
+      fi
+
+    # Wait a bit for LoadBalancers to be fully removed from AWS
+    - echo "Waiting for AWS LoadBalancers to be fully removed..."
+    - sleep 30
+
+    - echo "Destroying Terraform infrastructure..."
+    - terraform init
+    - terraform destroy -auto-approve
+  allow_failure: true
+
+
+# Simple cleanup on infrastructure failure
+cleanup_on_infrastructure_failure:
+  stage: cleanup
+  image: hashicorp/terraform:latest
+  when: manual
+  script:
+    - terraform init
+    - terraform destroy -auto-approve
+  needs:
+    - deploy-infrastructure
+  allow_failure: true
+
+
+# Simple cleanup on configure failure
+cleanup_on_configure_failure:
+  stage: cleanup
+  image: hashicorp/terraform:latest
+  when: manual
+  script:
+    - terraform init
+    - terraform destroy -auto-approve
+  needs:
+    - configure-cluster
+  allow_failure: true
+
+
+# Cleanup with helm uninstall on deploy failure
+cleanup_on_deploy_failure:
+  stage: cleanup
+  image: alpine/helm:latest
+  when: manual
+  needs:
+    - deploy_applications
+  before_script:
+    - apk add --no-cache curl
+    - curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    - chmod +x kubectl
+    - mv kubectl /usr/local/bin/
+    - wget https://releases.hashicorp.com/terraform/1.6.0/terraform_1.6.0_linux_amd64.zip
+    - unzip terraform_1.6.0_linux_amd64.zip
+    - mv terraform /usr/local/bin/
+  script:
+    - export KUBECONFIG=./kubeconfig
+    - echo "Verifying cluster connectivity..."
+    - |
+      if ! kubectl cluster-info 2>&1; then
+        echo "WARNING: Cannot connect to cluster, skipping Kubernetes cleanup"
+      else
+        echo "Uninstalling ingress-nginx to destroy load balancer..."
+        helm uninstall ingress-nginx --namespace ingress-nginx --wait --timeout=5m || echo "WARNING: helm uninstall failed"
+        kubectl delete namespace ingress-nginx --timeout=300s --wait || echo "WARNING: namespace deletion failed"
+        echo "Waiting for LoadBalancer to be removed..."
+        sleep 30
+      fi
+    - echo "Destroying Terraform infrastructure..."
+    - terraform init
+    - terraform destroy -auto-approve
+  allow_failure: true
+
+
+# Cleanup on DNS configuration failure
+cleanup_on_dns_failure:
+  stage: cleanup
+  image: alpine/helm:latest
+  when: manual
+  needs:
+    - configure-dns
+  before_script:
+    - apk add --no-cache curl aws-cli jq
+    - curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    - chmod +x kubectl
+    - mv kubectl /usr/local/bin/
+    - wget https://releases.hashicorp.com/terraform/1.6.0/terraform_1.6.0_linux_amd64.zip
+    - unzip terraform_1.6.0_linux_amd64.zip
+    - mv terraform /usr/local/bin/
+  script:
+    - export KUBECONFIG=./kubeconfig
+    - echo "DNS configuration failed, cleaning up applications and infrastructure..."
+    - echo "Verifying cluster connectivity..."
+    - |
+      if ! kubectl cluster-info 2>&1; then
+        echo "WARNING: Cannot connect to cluster, skipping Kubernetes cleanup"
+      else
+        echo "Cleaning up Kubernetes resources..."
+        helm uninstall ingress-nginx --namespace ingress-nginx --wait --timeout=5m || echo "WARNING: ingress-nginx uninstall failed"
+        helm uninstall webapp2 --namespace prod --wait --timeout=5m || echo "WARNING: webapp2 uninstall failed"
+        helm uninstall webapp3 --namespace prod2 --wait --timeout=5m || echo "WARNING: webapp3 uninstall failed"
+        kubectl delete namespace ingress-nginx --timeout=300s --wait || echo "WARNING: ingress-nginx namespace deletion failed"
+        kubectl delete namespace prod --timeout=300s --wait || echo "WARNING: prod namespace deletion failed"
+        kubectl delete namespace prod2 --timeout=300s --wait || echo "WARNING: prod2 namespace deletion failed"
+        echo "Waiting for LoadBalancers to be removed..."
+        sleep 30
+      fi
+    - echo "Destroying Terraform infrastructure..."
+    - terraform init
+    - terraform destroy -auto-approve
+  allow_failure: true

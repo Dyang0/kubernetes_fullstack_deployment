@@ -1,0 +1,12 @@
+awsAccessSecret:
+  name: aws-secret # Name of your secret
+  keyId: key_id # Key in the secret for AWS Access Key ID
+  accessKey: access_key # Key in the secret for AWS Secret Access Key
+sidecars:
+  nodeDriverRegistrar:
+    env:
+      - name: DRIVER_REG_SOCK_PATH
+        value: /var/lib/k0s/kubelet/plugins/ebs.csi.aws.com/csi.sock
+
+node:
+  kubeletPath: /var/lib/k0s/kubelet
