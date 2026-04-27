@@ -103,8 +103,8 @@ server:
         }
 
         seal "awskms" {
-          region     = "us-east-2"        # e.g. us-east-1
-          kms_key_id = "049b577c-65f4-4156-b2c7-33ab607d6ada"        # your AWS KMS Key ID
+          region     = "<your-region>"        # e.g. us-east-1
+          kms_key_id = "<your-kms-key-id>"        # your AWS KMS Key ID
         }
 
 ui:

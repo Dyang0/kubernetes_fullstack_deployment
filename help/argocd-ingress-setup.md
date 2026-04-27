@@ -145,13 +145,13 @@ sudo install -m 555 argocd-linux-amd64 /usr/local/bin/argocd
 argocd login argocd.your-domain.com
 
 # Add repository
-argocd repo add https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-env.git \
+argocd repo add <your-git-repo-url> \
   --username <username-or-any-string> \
   --password <your-PAT-or-token>
 
 # Create application
 argocd app create prod \
-  --repo https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-ingress.git \
+  --repo <your-git-repo-url> \
   --path webapp \
   --dest-server https://kubernetes.default.svc \
   --dest-namespace prod \

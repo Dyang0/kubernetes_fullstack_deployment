@@ -50,12 +50,12 @@ kubectl port-forward svc/argocd-server -n argocd 8080:443
 
 kubectl create namespace prod
 
-argocd repo add https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-env.git \
+argocd repo add <your-git-repo-url> \
   --username <username-or-any-string> \
   --password <your-PAT-or-token>
 
 argocd app create dev1 \
---repo https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-env.git \
+--repo <your-git-repo-url> \
 --path webapp --dest-server https://kubernetes.default.svc \
 --dest-namespace prod \
 --values values-prod.yaml

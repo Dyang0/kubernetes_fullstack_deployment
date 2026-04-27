@@ -91,8 +91,8 @@ configure-cluster:
       fi
     - k0sctl kubeconfig --config $CI_PROJECT_DIR/k0sctl.yaml > kubeconfig
     # Upload kubeconfig to S3
-    - aws s3 cp kubeconfig s3://terraform-bucket0708/state/kubeconfig --acl private
-    - aws s3 cp $CI_PROJECT_DIR/k0sctl.yaml s3://terraform-bucket0708/state/k0sctl.yaml --acl private
+    - aws s3 cp kubeconfig s3://<your-s3-bucket-name>/state/kubeconfig --acl private
+    - aws s3 cp $CI_PROJECT_DIR/k0sctl.yaml s3://<your-s3-bucket-name>/state/k0sctl.yaml --acl private
 
   artifacts:
     paths:
@@ -273,7 +273,7 @@ cleanup:
       echo "Verifying cluster connectivity..."
       if [ ! -f ./kubeconfig ]; then
         echo "WARNING: kubeconfig file not found. Trying to download from S3..."
-        aws s3 cp s3://terraform-bucket0708/state/kubeconfig ./kubeconfig || {
+        aws s3 cp s3://<your-s3-bucket-name>/state/kubeconfig ./kubeconfig || {
           echo "ERROR: Could not download kubeconfig from S3"
           echo "Skipping Kubernetes cleanup, proceeding directly to Terraform destroy..."
           terraform init

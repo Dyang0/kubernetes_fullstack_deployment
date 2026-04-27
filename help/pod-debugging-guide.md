@@ -52,16 +52,16 @@ kubectl get nodes -o wide
 Example output:
 ```
 NAME                                          STATUS   ROLES           AGE   VERSION       INTERNAL-IP     EXTERNAL-IP     
-ip-172-31-16-213.us-east-2.compute.internal   Ready    <none>          19m   v1.26.2+k0s   172.31.16.213   52.14.145.172
-ip-172-31-23-128.us-east-2.compute.internal   Ready    <none>          19m   v1.26.2+k0s   172.31.23.128   18.118.86.4
-ip-172-31-24-32.us-east-2.compute.internal    Ready    <none>          19m   v1.26.2+k0s   172.31.24.32    18.116.41.162
-ip-172-31-30-34.us-east-2.compute.internal    Ready    control-plane   19m   v1.26.2+k0s   172.31.30.34    3.143.142.133
+ip-xxx-xx-xx-xxx.<region>.compute.internal    Ready    <none>          19m   v1.26.2+k0s   172.31.x.x      <worker-ip-1>
+ip-xxx-xx-xx-xxx.<region>.compute.internal    Ready    <none>          19m   v1.26.2+k0s   172.31.x.x      <worker-ip-2>
+ip-xxx-xx-xx-xx.<region>.compute.internal     Ready    <none>          19m   v1.26.2+k0s   172.31.x.x      <worker-ip-3>
+ip-xxx-xx-xx-xx.<region>.compute.internal     Ready    control-plane   19m   v1.26.2+k0s   172.31.x.x      <controller-ip>
 ```
 
 ### Filter Pods by Node
 ```bash
 # See which pods are running on a specific node
-kubectl get pods --all-namespaces -o wide --field-selector spec.nodeName=ip-172-31-16-213.us-east-2.compute.internal
+kubectl get pods --all-namespaces -o wide --field-selector spec.nodeName=<node-name>
 ```
 
 ## Service and Connectivity Debugging
@@ -89,8 +89,8 @@ kubectl describe svc ingress-nginx-controller -n ingress-nginx
 curl -I http://<node-external-ip>:<nodeport>
 
 # Examples from your setup:
-curl -I http://52.14.145.172:30792  # Your webapp NodePort
-curl -I http://52.14.145.172:32417  # Ingress controller NodePort
+curl -I http://<node-external-ip>:30792  # Your webapp NodePort
+curl -I http://<node-external-ip>:32417  # Ingress controller NodePort
 ```
 
 ### Check LoadBalancer Status
@@ -130,7 +130,7 @@ kubectl logs -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx --tail=10
 
 ## Your Current Setup Summary
 
-- **Webapp Pod**: Running on `ip-172-31-16-213.us-east-2.compute.internal` (52.14.145.172)
-- **Ingress Controllers**: Running on nodes `ip-172-31-16-213.us-east-2.compute.internal` and `ip-172-31-24-32.us-east-2.compute.internal`
-- **LoadBalancer**: `a166eea2ef098466292d589f9b0e699f-edbdcdcb78031cce.elb.us-east-2.amazonaws.com`
+- **Webapp Pod**: Running on `ip-xxx-xx-xx-xxx.<region>.compute.internal` (<worker-ip-1>)
+- **Ingress Controllers**: Running on nodes `ip-xxx-xx-xx-xxx.<region>.compute.internal` and `ip-xxx-xx-xx-xx.<region>.compute.internal`
+- **LoadBalancer**: `<your-nlb-dns>.elb.<region>.amazonaws.com`
 - **Working NodePorts**: 30792 (webapp), 32417 (ingress HTTP), 32193 (ingress HTTPS)

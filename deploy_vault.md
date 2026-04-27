@@ -61,7 +61,7 @@ kubectl get svc vault-ui -n vault
 https://<EXTERNAL-IP-OR-HOSTNAME>:8200
 
 # EXAMPLE
-https://a691c77e9996f40f2a3d7b19687ac9c0-151190768.us-east-2.elb.amazonaws.com:8200/
+https://<your-elb-dns>.elb.<region>.amazonaws.com:8200/
 
 ```
 
@@ -313,7 +313,7 @@ server:
 
         seal "awskms" {
           region     = "us-east-2"        # e.g. us-east-1
-          kms_key_id = "049b577c-65f4-4156-b2c7-33ab607d6ada"        # your AWS KMS Key ID, not sure if this is secure but should be fine for developing
+          kms_key_id = "<your-kms-key-id>"        # your AWS KMS Key ID
         }
 
 ui:

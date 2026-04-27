@@ -41,8 +41,8 @@ This Terraform configuration does the following:
 - ~~Pipeline automating all the steps (works but doesn't add some of the new changes such as argocd and certificates, it deploys a insecure webapp2 currently)~~
 
 Current steps are manual at the moment but can be automated with edits on the current pipeline. I referenced the current pipeline and recent successful run below
-- current pipeline: [https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-pipeline-test/-/blob/main/.gitlab-ci.yml?ref_type=heads]
-- last successful run: [https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-pipeline-test/-/pipelines/810746]
+- current pipeline: [<your-gitlab-pipeline-url>]
+- last successful run: [<your-gitlab-pipeline-url>]
 *this run doesn't account for the new certificates and argocd but it is a good starting point
 ---
 
@@ -342,7 +342,7 @@ argocd login ingress-test.click:443 \
 # 4. Add Git Repository to ArgoCD
 # ====================
 # can use any repo for CD but decided to just point to the same repo and use helm chart /webapp2. Lmk if you need token
-argocd repo add https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-pipeline-test.git \ 
+argocd repo add <your-git-repo-url> \ 
   --username <your-username> \
   --password <your-PAT-token>
 
@@ -355,7 +355,7 @@ argocd repo list
 
 # Create ArgoCD application for webapp2
 argocd app create webapp2 \
-  --repo https://gitlab.core.sapns2.us/scs-sei-internal/repo-daniel-pipeline-test.git \
+  --repo <your-git-repo-url> \
   --path webapp2 \
   --dest-server https://kubernetes.default.svc \
   --dest-namespace prod2 \

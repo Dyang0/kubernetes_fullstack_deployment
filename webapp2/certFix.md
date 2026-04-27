@@ -31,7 +31,7 @@ Metadata:
   UID:                 6bb86c96-e9bf-4d0e-894b-8de14d840627
 Spec:
   Acme:
-    Email:  danielyang691@gmail.com
+    Email:  your-email@example.com
     Private Key Secret Ref:
       Name:  letsencrypt-issuer-key
     Server:  https://acme-staging-v02.api.letsencrypt.org/directory
@@ -42,7 +42,7 @@ Spec:
 Status:
   Acme:
     Last Private Key Hash:  gla0a0OBZfoKFqwauS8ZbqEoXab7P9qmv6sfc+9Fbr0=
-    Last Registered Email:  danielyang691@gmail.com
+    Last Registered Email:  your-email@example.com
   Conditions:
     Last Transition Time:  2025-08-12T15:51:59Z
     Message:               The ACME account was registered with the ACME server

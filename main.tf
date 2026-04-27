@@ -2,9 +2,9 @@ terraform {
   required_version = ">= 0.14.3"
    
     backend "s3" {
-    bucket  = "terraform-bucket0708"
+    bucket  = "<your-s3-bucket-name>"
     key     = "state/working-ingress-final/terraform.tfstate"
-    region  = "us-east-1" 
+    region  = "<your-region>"
     encrypt = true
   }
 }

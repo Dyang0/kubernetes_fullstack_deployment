@@ -148,11 +148,11 @@ helm upgrade --install webapp ./webapp \
 ```
 Internet (HTTP:80) 
   ↓
-AWS NLB (a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com:80)
+AWS NLB (<your-nlb-dns>.elb.<region>.amazonaws.com:80)
   ↓
-Target Group: k8s-ingressn-ingressn-05d50873b3 (TCP:80)
+Target Group: k8s-ingressn-ingressn-xxxxxxxxxx (TCP:80)
   ↓
-Worker Node Instances (3.17.37.45, 18.222.238.105, 13.59.232.164)
+Worker Node Instances (<worker-ip-1>, <worker-ip-2>, <worker-ip-3>)
   ↓
 NodePort: 32475
   ↓
@@ -171,9 +171,9 @@ Flask Application
 ```
 Internet (HTTPS:443)
   ↓
-AWS NLB (a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com:443)
+AWS NLB (<your-nlb-dns>.elb.<region>.amazonaws.com:443)
   ↓
-Target Group: k8s-ingressn-ingressn-c8b504f23d (TCP:443)
+Target Group: k8s-ingressn-ingressn-xxxxxxxxxx (TCP:443)
   ↓
 Worker Node Instances
   ↓
@@ -226,36 +226,36 @@ kubectl get endpoints -n prod
 ### Test Connectivity
 ```bash
 # Test LoadBalancer
-curl -I http://a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com
+curl -I http://<your-nlb-dns>.elb.<region>.amazonaws.com
 
 # Test NodePort directly
-curl -I http://3.17.37.45:32475
+curl -I http://<worker-ip>:32475
 
 # Test pod directly
-kubectl exec -it myhelmapp-c79c745d9-lkclc -n prod -- curl -I localhost:80
+kubectl exec -it <pod-name> -n prod -- curl -I localhost:80
 ```
 
 ## Final Working Configuration
 
 ### LoadBalancer URL
 ```
-http://a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com
+http://<your-nlb-dns>.elb.<region>.amazonaws.com
 ```
 
 ### Service Details
 ```bash
 $ kubectl get svc -n ingress-nginx ingress-nginx-controller
-NAME                       TYPE           CLUSTER-IP      EXTERNAL-IP                                                                     PORT(S)                      AGE
-ingress-nginx-controller   LoadBalancer   10.101.83.222   a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039.elb.us-east-2.amazonaws.com   80:32475/TCP,443:30286/TCP   26m
+NAME                       TYPE           CLUSTER-IP      EXTERNAL-IP                                                  PORT(S)                      AGE
+ingress-nginx-controller   LoadBalancer   10.101.83.222   <your-nlb-dns>.elb.<region>.amazonaws.com                    80:32475/TCP,443:30286/TCP   26m
 ```
 
 ### Node Information
 ```bash
 $ kubectl get nodes -o wide
 NAME                                          EXTERNAL-IP      
-ip-172-31-34-41.us-east-2.compute.internal    3.17.37.45       
-ip-172-31-39-95.us-east-2.compute.internal    18.222.238.105   
-ip-172-31-44-177.us-east-2.compute.internal   13.59.232.164    
+ip-xxx-xx-xx-xx.<region>.compute.internal     <worker-ip-1>       
+ip-xxx-xx-xx-xx.<region>.compute.internal     <worker-ip-2>   
+ip-xxx-xx-xx-xx.<region>.compute.internal     <worker-ip-3>    
 ```
 
 ---
@@ -273,7 +273,7 @@ ip-172-31-44-177.us-east-2.compute.internal   13.59.232.164
                       ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                    AWS Network Load Balancer                   │
-│    a9383605c3bd94c0f947dcd0ef7d1d44-a975e4987f8ef039...       │
+│    <your-nlb-dns>.elb.<region>.amazonaws.com                  │
 │                                                                 │
 │  Port 80 (HTTP)                    Port 443 (HTTPS)           │
 │       │                                   │                    │
@@ -288,8 +288,8 @@ ip-172-31-44-177.us-east-2.compute.internal   13.59.232.164
 │                    EC2 Worker Nodes                            │
 │                   (Target Type: instance)                      │
 │                                                                 │
-│  Node 1: 3.17.37.45        Node 2: 18.222.238.105            │
-│  Node 3: 13.59.232.164     Control: 18.191.191.155           │
+│  Node 1: <worker-ip-1>        Node 2: <worker-ip-2>            │
+│  Node 3: <worker-ip-3>     Control: <controller-ip>           │
 │                                                                 │
 │  NodePort 32475 (HTTP)     NodePort 30286 (HTTPS)            │
 └─────┬───────────────────────────────────┬───────────────────────┘
